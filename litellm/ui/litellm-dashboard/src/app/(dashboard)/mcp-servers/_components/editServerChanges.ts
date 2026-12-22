@@ -12,10 +12,10 @@ const TOKEN_EXCHANGE_DEFAULTS = ["subject_token_type", "token_exchange_profile"]
 
 // The server derives, checks or clears one of these because of the other.
 const SENT_TOGETHER: readonly (readonly [string, readonly string[]])[] = [
-  ["url", TOKEN_EXCHANGE_DEFAULTS],
+  ["url", ["issuer", ...TOKEN_EXCHANGE_DEFAULTS]],
   ["server_name", ["alias"]],
   ["alias", ["server_name"]],
-  ["auth_type", ["credentials", ...TOKEN_EXCHANGE_DEFAULTS]],
+  ["auth_type", ["issuer", "credentials", ...TOKEN_EXCHANGE_DEFAULTS]],
   ["transport", ["url", "spec_path", "command", "args"]],
   ["command", ["transport", "args"]],
   ["args", ["transport", "command"]],
@@ -69,14 +69,22 @@ export const changesToSend = (
   next: Payload,
   saved: Payload,
   refresh?: Refresh,
+  typedIssuer = false,
 ): EditServerChanges | "conflict" | null => {
   const changed = changedKeys(next, saved).filter((key) => key !== "mcp_info");
   const companions = SENT_TOGETHER.filter(([field]) => changed.includes(field)).flatMap(([, others]) => others);
   const cleared = changed.includes("transport") ? CLEARED_BY_TRANSPORT : [];
   const resent = refresh?.resend?.keys ?? [];
-  const keys = [...new Set([...changed, ...companions, ...cleared, ...resent])];
+  // A client belongs to the sign-in server the form shows, and typing the shown issuer pins it.
+  const newClient = ["client_id", "client_secret"].some((key) => next.credentials?.[key] !== saved.credentials?.[key]);
+  const issuer = typedIssuer || newClient ? ["issuer"] : [];
+  const keys = [...new Set([...changed, ...companions, ...cleared, ...issuer, ...resent])];
   const info = infoChanges(next, saved, refresh);
-  const newer = refresh ? changedKeys({ ...refresh.latest }, { ...refresh.opened }) : [];
+  // The list finds and loses an issuer on its own, so an untouched one is someone's edit only after a newer save.
+  const own = typedIssuer || changed.includes("issuer");
+  const resaved = Date.parse(refresh?.latest.updated_at ?? "") > Date.parse(String(refresh?.opened.updated_at));
+  const differs = refresh ? changedKeys({ ...refresh.latest }, { ...refresh.opened }) : [];
+  const newer = differs.filter((key) => key !== "issuer" || own || resaved);
   if (info === null || newer.some((key) => keys.includes(key) && !resent.includes(key))) return "conflict";
   const fields = { ...pick(next, keys), ...info };
   return Object.keys(fields).length > 0 ? { ...fields, server_id: next.server_id } : null;

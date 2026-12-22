@@ -231,6 +231,7 @@ const ServerEditForm: React.FC<MCPServerEditProps> = ({
           allowedTools,
           hasToolAllowlistInteraction,
           aliasManuallyEdited,
+          typedIssuer,
         }),
       );
     } catch (err) {
@@ -248,6 +249,8 @@ const ServerEditForm: React.FC<MCPServerEditProps> = ({
   // the held token (hook response + sessionStorage) is discarded so the admin must re-authorize.
   const authorizedIdentityRef = React.useRef<string | undefined>(undefined);
   const dcrClientRef = React.useRef<McpDcrCredentials | null>(null);
+  // Typing the issuer the form already shows changes no value, and still means "store this one".
+  const [typedIssuer, setTypedIssuer] = useState(false);
 
   const {
     startOAuthFlow,
@@ -428,6 +431,7 @@ const ServerEditForm: React.FC<MCPServerEditProps> = ({
       if (typeof parsed.aliasManuallyEdited === "boolean") {
         setAliasManuallyEdited(parsed.aliasManuallyEdited);
       }
+      setTypedIssuer(Boolean(parsed.typedIssuer));
     } catch (err) {
       console.error("Failed to restore MCP edit state", err);
       window.sessionStorage.removeItem(EDIT_OAUTH_UI_STATE_KEY);
@@ -521,6 +525,7 @@ const ServerEditForm: React.FC<MCPServerEditProps> = ({
   };
 
   const handleFormValuesChange = (changedValues: Record<string, unknown>) => {
+    if ("issuer" in changedValues) setTypedIssuer(true);
     // Editing the client fields dismisses the "may not match upstream" warning; otherwise a url/endpoint
     // change while a declared app is present keeps the app but flags that it may not match the new
     // upstream (the "keep + warn" behavior). Mirrors the create form; independent of the held-token
@@ -832,7 +837,8 @@ const ServerEditForm: React.FC<MCPServerEditProps> = ({
       const opened = retry?.server ?? mcpServer;
       const baseline = retry?.form ?? before;
       const resend = unanswered.current;
-      const payload = changesToSend(built.payload, baseline, { opened, latest: current, resend });
+      const refresh = { opened, latest: current, resend };
+      const payload = changesToSend(built.payload, baseline, refresh, typedIssuer);
       const conflict = t("mcpServers.serverEdit.toasts.conflict");
       const compared = row && (retry ? row : asListed(row, opened));
       const moved = Boolean(token && compared) && identity(compared!) !== identity(opened);

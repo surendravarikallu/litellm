@@ -2993,3 +2993,77 @@ describe("MCPServerEdit (tab mount contract)", () => {
     expect(payload.max_concurrent_requests).toBe(2);
   });
 });
+
+describe("MCPServerEdit (issuer)", () => {
+  const ISSUER = "https://id.example.com";
+  const server = { ...interactiveOAuthServer, issuer: ISSUER, rpm: 10 };
+  const props = { accessToken: "access-token", userID: "user-1", onCancel: vi.fn(), onSuccess: vi.fn() };
+  const save = () => fireEvent.click(screen.getAllByRole("button", { name: "Save Changes" })[0]);
+  const type = (label: string | RegExp, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const sent = (call: number) => vi.mocked(networking.updateMCPServer).mock.calls[call][1];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    window.sessionStorage.clear();
+    mockOauth.tokenResponse = null;
+    vi.mocked(networking.updateMCPServer).mockResolvedValue(server);
+  });
+
+  it("sends the shown issuer with a new URL", async () => {
+    render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    type("MCP Server URL", "https://moved.example.com/mcp");
+    save();
+    await waitFor(() => expect(networking.updateMCPServer).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toMatchObject({ issuer: ISSUER });
+  });
+
+  it("stores a discovered issuer the admin types again", async () => {
+    render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    type("Issuer (optional)", "");
+    type("Issuer (optional)", ISSUER);
+    save();
+    await waitFor(() => expect(networking.updateMCPServer).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toEqual({ server_id: server.server_id, issuer: ISSUER });
+  });
+
+  it("sends the same issuer again after a lost reply", async () => {
+    vi.mocked(networking.updateMCPServer).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    type("MCP Server URL", "https://moved.example.com/mcp");
+    save();
+    await waitFor(() => expect(toast.fromError).toHaveBeenCalled());
+    save();
+    await waitFor(() => expect(networking.updateMCPServer).toHaveBeenCalledTimes(2));
+    expect(sent(1)).toEqual(sent(0));
+    expect(sent(1)).toMatchObject({ issuer: ISSUER });
+  });
+
+  it("sends the same issuer again when a failed token save is retried", async () => {
+    mockOauth.tokenResponse = { access_token: "obo-tok", expires_in: 3600, token_type: "Bearer" };
+    vi.mocked(networking.fetchMCPServer).mockResolvedValue(server);
+    vi.mocked(networking.storeMCPOAuthUserCredential).mockRejectedValueOnce(new Error("write failed"));
+    render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    type("Issuer (optional)", "");
+    type("Issuer (optional)", ISSUER);
+    save();
+    await waitFor(() => expect(toast.fromError).toHaveBeenCalledWith(expect.stringContaining("write failed")));
+    save();
+    await waitFor(() => expect(props.onSuccess).toHaveBeenCalledTimes(1));
+    for (const [, payload] of vi.mocked(networking.updateMCPServer).mock.calls)
+      expect(payload).toMatchObject({ issuer: ISSUER });
+  });
+
+  it("keeps the typed issuer across the OAuth redirect", async () => {
+    const first = render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    type("Issuer (optional)", "");
+    type("Issuer (optional)", ISSUER);
+    act(() => mockOauth.onBeforeRedirect?.());
+    first.unmount();
+    render(<MCPServerEdit {...props} mcpServer={server} availableAccessGroups={[]} />);
+    await waitFor(() => expect(screen.getByLabelText("Issuer (optional)")).toHaveValue(ISSUER));
+    save();
+    await waitFor(() => expect(networking.updateMCPServer).toHaveBeenCalledTimes(1));
+    expect(sent(0)).toEqual({ server_id: server.server_id, issuer: ISSUER });
+  });
+});

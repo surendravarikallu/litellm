@@ -171,3 +171,62 @@ describe("changesToSend", () => {
     expect(changesToSend(edited({ mcp_info }), SAVED)).toEqual({ server_id: "srv", mcp_info });
   });
 });
+
+describe("changesToSend and the issuer", () => {
+  const ISSUER = "https://id.example.com";
+  const form = (changes: Record<string, unknown> = {}) => edited({ auth_type: "oauth2", issuer: ISSUER, ...changes });
+  const row = (issuer: string | null, updated_at = "2026-01-01T00:00:00Z") => ({ issuer, updated_at });
+
+  it.each([
+    ["URL", { url: "https://new.example.com" }],
+    ["sign-in type", { auth_type: "oauth_delegate" }],
+    ["client ID", { credentials: { client_id: "app" } }],
+    ["client secret", { credentials: { client_secret: "typed" } }],
+  ])("sends the issuer the form shows with a new %s", (_name, change) => {
+    expect(changesToSend(form(change), form())).toMatchObject({ ...change, issuer: ISSUER });
+  });
+
+  it("sends an empty issuer with a new client, as the form holds it", () => {
+    const next = form({ issuer: null, credentials: { client_id: "app" } });
+    expect(changesToSend(next, form({ issuer: null }))).toMatchObject({ issuer: null });
+  });
+
+  it.each([
+    ["description", { description: "new" }],
+    ["rate limit", { rpm: 60 }],
+    ["scopes", { credentials: { scopes: ["read"] } }],
+    ["tool selection", { allowed_tools: ["alpha"] }],
+    ["headers", { static_headers: { "X-New": "1" } }],
+  ])("leaves an unchanged issuer out of a %s edit", (_name, change) => {
+    expect(changesToSend(form(change), form())).not.toHaveProperty("issuer");
+  });
+
+  it("sends the shown issuer when the admin typed it, so it is stored", () => {
+    expect(changesToSend(form(), form(), undefined, true)).toEqual({ server_id: "srv", issuer: ISSUER });
+  });
+
+  it.each([
+    ["the list found an issuer the form opened without", null, ISSUER],
+    ["the list lost the discovered issuer", ISSUER, null],
+    ["the list moved on from the previous issuer", "https://old.example.com", ISSUER],
+  ])("raises no conflict when %s", (_name, before, after) => {
+    const next = form({ issuer: before, credentials: { client_id: "app" } });
+    const refresh = { opened: row(before), latest: row(after) };
+    expect(changesToSend(next, form({ issuer: before }), refresh)).toMatchObject({ issuer: before });
+  });
+
+  it.each([
+    ["client", { credentials: { client_id: "app" } }],
+    ["URL", { url: "https://new.example.com" }],
+  ])("stops a new %s when someone else saved a different issuer", (_name, change) => {
+    const refresh = { opened: row(ISSUER), latest: row("https://other.example.com", "2026-01-01T00:00:01Z") };
+    expect(changesToSend(form(change), form(), refresh)).toBe("conflict");
+  });
+
+  it("sends the same issuer again after a save that got no answer", () => {
+    const resend = { keys: ["credentials", "issuer"], info: [] };
+    const next = form({ credentials: { client_id: "app" } });
+    const refresh = { opened: row(ISSUER), latest: row(ISSUER, "2026-01-01T00:00:01Z"), resend };
+    expect(changesToSend(next, form(), refresh)).toMatchObject({ issuer: ISSUER });
+  });
+});
