@@ -5,8 +5,9 @@ use std::collections::HashSet;
 
 use litellm_llms::base_llm::decisions::error::RequestFault;
 use litellm_llms_types::formats::decisions::{
-    DecisionsAsset, DecisionsBase64Media, DecisionsMedia, OpenAIDecisionInput,
-    OpenAIDecisionQuestion, OpenAIDecisionRequest, SystemOneQuestion, SystemOneRequest,
+    DecisionsAsset, DecisionsBase64Media, DecisionsMedia, OpenAIDecisionContent,
+    OpenAIDecisionContentPart, OpenAIDecisionInput, OpenAIDecisionQuestion, OpenAIDecisionRequest,
+    SystemOneQuestion, SystemOneRequest,
 };
 
 use crate::types::DecisionsBody;
@@ -102,6 +103,42 @@ pub(crate) fn prompt_cache_key(key: String) -> Result<String, RequestFault> {
         });
     }
     Ok(key)
+}
+
+/// Whether every breakpoint and option holds only what the API lists. `drop_params` trims the rest
+pub(crate) fn has_known_prompt_cache_fields(request: &OpenAIDecisionRequest) -> bool {
+    let options = request.prompt_cache_options.as_ref().is_none_or(|options| {
+        matches!(
+            options.mode.as_deref(),
+            None | Some("implicit" | "explicit")
+        ) && is_known_ttl(options.ttl.as_deref())
+            && options.extra.is_empty()
+    });
+    let OpenAIDecisionInput::Messages(messages) = &request.input else {
+        return options;
+    };
+    options
+        && messages
+            .iter()
+            .filter_map(|message| match &message.content {
+                OpenAIDecisionContent::Parts(parts) => Some(parts),
+                OpenAIDecisionContent::Text(_) => None,
+            })
+            .flatten()
+            .filter_map(|part| match part {
+                OpenAIDecisionContentPart::InputText(text) => text.prompt_cache_breakpoint.as_ref(),
+                OpenAIDecisionContentPart::InputImage(image) => {
+                    image.prompt_cache_breakpoint.as_ref()
+                }
+                OpenAIDecisionContentPart::InputJson(_) => None,
+            })
+            .all(|breakpoint| {
+                is_known_ttl(breakpoint.ttl.as_deref()) && breakpoint.extra.is_empty()
+            })
+}
+
+fn is_known_ttl(ttl: Option<&str>) -> bool {
+    matches!(ttl, None | Some("30m" | "12h"))
 }
 
 /// An RFC 9110 token name and a visible-ASCII value, the value's surrounding spaces and tabs
